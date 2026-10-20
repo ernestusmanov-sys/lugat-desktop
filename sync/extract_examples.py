@@ -245,9 +245,11 @@ def extract(body: str, lang: str, m: LangModel, head: str = ""):
     segs = split_top(main)
     keep, examples = [], []
     first = "kt" if lang == "ct" else "ru"
-    for seg in segs:
+    for n, seg in enumerate(segs):
         s = seg.strip()
-        if (not s or REF.match(s) or SENSE.match(s) or INNER_SENSE.search(s) or len(WORD.findall(s)) < 2):
+        # Первый кусок — перевод статьи («абонент, абонентчи»), не пример: не выносится никогда
+        if (n == 0 or not s or REF.match(s) or SENSE.match(s) or INNER_SENSE.search(s)
+                or len(WORD.findall(s)) < 2):
             keep.append(seg)
             continue
         sp = find_split(s, first, m, head)
@@ -356,6 +358,56 @@ def run(apply: bool):
                  (len(changes), datetime.now().strftime("%Y-%m-%d %H:%M:%S"), import_id))
     conn.commit()
     print(f"\nГотово: запись журнала #{import_id}, статей изменено {len(changes)}")
+
+
+def restore_first_segments(backup_db: Path, apply: bool):
+    """Исправление выноса 2026-10-20: первый кусок (сам перевод) ушёл в примеры — вернуть его в начало статьи."""
+    import json
+    from datetime import datetime
+    from sync.check_examples_kru import norm
+    conn = sqlite3.connect(DB)
+    conn.row_factory = sqlite3.Row
+    old = sqlite3.connect(str(backup_db))
+    orig = {r[0]: (r[1] if r[3] == "ct" else r[2]) for r in
+            old.execute("SELECT id, russian, crimean_tatar, coalesce(entry_lang,'ct') FROM words")}
+    plan = []
+    for w in conn.execute("SELECT * FROM words").fetchall():
+        lang = w["entry_lang"] or "ct"
+        body = (w["russian"] if lang == "ct" else w["crimean_tatar"]) or ""
+        ob = orig.get(w["id"])
+        if not ob or ob == body:
+            continue
+        first = split_top(ob.split("<>")[0])[0].strip()
+        fn = norm(first)
+        if not fn or norm(body).startswith(fn[:40]):
+            continue
+        exs = conn.execute("SELECT id, crimean_tatar, russian FROM examples WHERE word_id=? ORDER BY sort_order, id",
+                           (w["id"],)).fetchall()
+        hit = [e["id"] for e in exs if norm(f"{e['crimean_tatar']} {e['russian']}" if lang == "ct"
+                                           else f"{e['russian']} {e['crimean_tatar']}") == fn][:1]
+        nb = f"{first}; {body.strip()}" if body.strip() else first
+        plan.append((w, lang, nb, hit, exs))
+    print(f"Статей с вынесенным переводом: {len(plan)}; «пример» из перевода найден у {sum(1 for x in plan if x[3])}")
+    if not apply or not plan:
+        return
+    cur = conn.execute("INSERT INTO import_log (filename, file_type, status, direction) VALUES (?,?,?,?)",
+                       ("Исправление: перевод статьи возвращён из примеров", "edit", "running", "ct_ru"))
+    import_id = cur.lastrowid
+    for w, lang, nb, ids, exs in plan:
+        conn.execute("""INSERT INTO import_snapshots (import_id, word_id, action, prev_crimean_tatar, prev_russian,
+                        prev_part_of_speech, prev_definition_ct, prev_definition_ru, prev_transcription, prev_tags,
+                        prev_is_verified, prev_entry_lang, prev_examples) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     (import_id, w["id"], "updated", w["crimean_tatar"], w["russian"], w["part_of_speech"],
+                      w["definition_ct"], w["definition_ru"], w["transcription"], w["tags"], w["is_verified"],
+                      w["entry_lang"], json.dumps([[e["crimean_tatar"], e["russian"]] for e in exs], ensure_ascii=False)))
+        col = "russian" if lang == "ct" else "crimean_tatar"
+        conn.execute(f"UPDATE words SET {col}=?, import_id=? WHERE id=?", (nb, import_id, w["id"]))
+        for i_ in ids:
+            conn.execute("DELETE FROM examples WHERE id=?", (i_,))
+    conn.execute("UPDATE import_log SET status='success', words_updated=?, imported_at=? WHERE id=?",
+                 (len(plan), datetime.now().strftime("%Y-%m-%d %H:%M:%S"), import_id))
+    conn.commit()
+    print(f"Готово: запись журнала #{import_id}")
 
 
 if __name__ == "__main__":

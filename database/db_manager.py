@@ -957,6 +957,15 @@ class DatabaseManager:
                         prev_lang,
                         s["word_id"],
                     ))
+                    # Примеры «как было»: снимок хранит их списком ([] — примеров не было); NULL — старые
+                    # снимки без примеров, тогда примеры статьи не трогаем.
+                    if "prev_examples" in s.keys() and s["prev_examples"] is not None:
+                        import json as _json
+                        conn.execute("DELETE FROM examples WHERE word_id=?", (s["word_id"],))
+                        for i, (ex_ct, ex_ru) in enumerate(_json.loads(s["prev_examples"])):
+                            conn.execute(
+                                "INSERT INTO examples (word_id, crimean_tatar, russian, sort_order) VALUES (?,?,?,?)",
+                                (s["word_id"], ex_ct, ex_ru, i))
                     restored += 1
                 elif s["action"] == "deleted":
                     # Удалённая статья (вкладка «Сверка с Qırım Tilim») — возвращаем с тем же id и примерами

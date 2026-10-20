@@ -70,8 +70,13 @@ class CompareDialog(QDialog):
         if not r:
             return None
         wid, lang, kt, ru = r[0]
+        body = kt if lang == "ru" else ru
+        ex = self._rows("SELECT crimean_tatar, russian FROM examples WHERE word_id = ? ORDER BY sort_order, id", (wid,))
+        if ex:
+            body += "\n\nПримеры:\n" + "\n".join(
+                f"• {e_ru} — {e_kt}" if lang == "ru" else f"• {e_kt} — {e_ru}" for e_kt, e_ru in ex)
         return {"id": wid, "side": "ru" if lang == "ru" else "ct",
-                "head": ru if lang == "ru" else kt, "body": kt if lang == "ru" else ru}
+                "head": ru if lang == "ru" else kt, "body": body}
 
     def _run(self):
         if not self.head:
@@ -146,6 +151,18 @@ class CompareDialog(QDialog):
                 # Переводом — если слово среди переводов статьи, иначе — в её примерах.
                 (as_tr if key in translations_of(body) else in_examples).append(wid)
             elif wside == self.side and word_re.search(body or "") and wid not in same_head:
+                mention.append(wid)
+        # Примеры статей — отдельная таблица examples (вынесены из текста 2026-10-20)
+        for wid, lang, ex_kt, ex_ru in self._rows(
+                "SELECT e.word_id, coalesce(w.entry_lang,'ct'), e.crimean_tatar, e.russian FROM examples e "
+                "JOIN words w ON w.id = e.word_id WHERE e.crimean_tatar LIKE ? OR e.russian LIKE ? LIMIT 5000",
+                (like, like)):
+            if wid == self.word_id or not (word_re.search(ex_kt or "") or word_re.search(ex_ru or "")):
+                continue
+            wside = "ru" if lang == "ru" else "ct"
+            if wside == other and wid not in as_tr and wid not in in_examples:
+                in_examples.append(wid)
+            elif wside == self.side and wid not in same_head and wid not in mention:
                 mention.append(wid)
         if as_tr:
             g = group(f"Переводом в части {part[other]} ({len(as_tr)})")

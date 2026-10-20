@@ -33,7 +33,7 @@ def _snapshot(conn, import_id: int, word_id: int, action: str) -> bool:
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
     """, (import_id, word_id, action, w["crimean_tatar"], w["russian"], w["part_of_speech"], w["definition_ct"],
           w["definition_ru"], w["transcription"], w["tags"], w["is_verified"], w["entry_lang"],
-          json.dumps([[e[0], e[1]] for e in ex], ensure_ascii=False) if ex else None))
+          json.dumps([[e[0], e[1]] for e in ex], ensure_ascii=False)))   # [] — примеров не было (откат их уберёт)
     return True
 
 

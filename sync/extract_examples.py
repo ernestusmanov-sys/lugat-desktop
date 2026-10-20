@@ -105,7 +105,8 @@ class LangModel:
 
 def train() -> LangModel:
     m = LangModel()
-    for f in sorted((PARSED / "krt-rus" / "2017").glob("*.json")):
+    # Обучение — на КРУ 2012: проверка идёт на КРУ от Эрнеста (2017), и она не должна видеть его заранее.
+    for f in sorted((PARSED / "krt-rus" / "2012").glob("*.json")):
         for e in json.load(open(f, encoding="utf-8")):
             hw = e.get("headword") or {}
             m.feed("kt", hw.get("lemma") or "")
@@ -267,7 +268,8 @@ def extract(body: str, lang: str, m: LangModel, head: str = ""):
 def validate(m: LangModel, n=3000):
     tp = fp = fn = 0
     bad = []
-    files = sorted((PARSED / "krt-rus" / "2012").glob("*.json"))      # обучение — на 2017, проверка — на 2012
+    # КРУ от Эрнеста — «КРУ Лемара в печать от Эрнеса» (2017–2018), основная редакция (владелец 2026-10-20)
+    files = sorted((PARSED / "krt-rus" / "2017").glob("*.json"))
     k = 0
     for f in files:
         for e in json.load(open(f, encoding="utf-8")):
@@ -300,7 +302,7 @@ def run(apply: bool):
     m = train()
     tp, fp, fn, bad = validate(m)
     wrong = sum(1 for k_, _t in bad if k_ == "граница")
-    print(f"Проверка на КРУ 2012: примеров найдено верно {tp}, с неверной границей {wrong}, оставлено в тексте {fn - wrong}, "
+    print(f"Проверка на КРУ от Эрнеста: примеров найдено верно {tp}, с неверной границей {wrong}, оставлено в тексте {fn - wrong}, "
           f"переводов ошибочно приняты за пример {fp}")
     for b in bad[:12]:
         print("   ", b)

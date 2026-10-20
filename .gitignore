@@ -1,0 +1,20 @@
+# Данные и секреты — не в git
+data/*.db
+data/*.db-*
+data/session.json
+data/sync_config.json
+error_log.txt
+
+# Сборки и кэш
+build/
+dist/
+__pycache__/
+*.pyc
+
+# Резервные копии и выгрузка Qırım Tilim (дампы баз, разобранный архив — сотни МБ)
+_backup_before_qirim_sync/
+_backup_before_dark_theme/
+qirim_tilim/
+
+# Исходные таблицы терминов (уже загружены в базу)
+термины/

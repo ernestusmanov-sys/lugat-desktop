@@ -238,8 +238,123 @@ def fix_run():
     print(f"\nГотово: запись журнала #{import_id}")
 
 
+# ── Добавление недостающих примеров из КРУ от Эрнеста ─────────────────────────
+def load_kru_entries():
+    """[(ключ заглавия, номер омонима, [(kt_raw, [ру…])])] — только примеры значений (без фразеологии)."""
+    out = []
+    for f in sorted(KRU.glob("*.json")):
+        for e in json.load(open(f, encoding="utf-8")):
+            hw = e.get("headword") or {}
+            raw = " ".join((e.get("body_raw") or "").split())
+            exs = []
+            for s_ in e.get("senses") or []:
+                for x in s_.get("examples") or []:
+                    k_, rus = x.get("kt_raw") or x.get("kt") or "", [r for r in x.get("ru") or [] if r]
+                    if not k_.strip() or not rus or "/" in k_:
+                        continue
+                    # В печатном КРУ после русского перевода — украинский через « / »; если «перевод» разбора
+                    # стоит сразу после « / », это украинский (русский пропущен) — такой пример не берём.
+                    i = raw.find(" ".join(rus[0].split()))
+                    if i < 0 or raw[:i].rstrip().endswith("/"):
+                        continue
+                    exs.append((k_, rus))
+            if exs:
+                out.append((key(hw.get("lemma") or ""), str(hw.get("homonym") or ""), exs))
+    return out
+
+
+def add_run():
+    from datetime import datetime
+    from sync.qirim_compare import expand_kt
+    from sync.extract_examples import WORD, train
+    sys.stdout.reconfigure(encoding="utf-8")
+    lm = train()
+
+    def lang_ok(kt: str, ru: str) -> bool:
+        """Крымскотатарская часть — уверенно крымскотатарская, русская — русская (отсев склеек разбора)."""
+        kw, rw = WORD.findall(kt), WORD.findall(ru)
+        if not kw or not rw or max(len(x) for x in kw) > 25:
+            return False
+        return (sum(lm.score(x) for x in kw) / len(kw) > 0.5) and (sum(lm.score(x) for x in rw) / len(rw) < -1.0)
+    conn = sqlite3.connect(DB)
+    conn.row_factory = sqlite3.Row
+    words = conn.execute("SELECT * FROM words WHERE coalesce(entry_lang,'ct')='ct'").fetchall()
+    by_key = defaultdict(list)
+    for w in words:
+        by_key[key(w["crimean_tatar"])].append(w)
+    kru = defaultdict(list)                       # ключ → [(омоним, примеры)]
+    for k, hom, exs in load_kru_entries():
+        kru[k].append((hom, exs))
+    plan, skipped_ambig = [], 0
+    for k, entries in kru.items():
+        arts = by_key.get(k, [])
+        if not arts:
+            continue
+        for hom, exs in entries:
+            # Статья Lügat: тот же номер омонима («а1» ↔ омоним 1); если статья одна — она
+            if len(arts) == 1:
+                w = arts[0]
+            else:
+                cand = [a_ for a_ in arts if re.search(rf"{hom}\s*(\(|$)", a_["crimean_tatar"].strip())] if hom else []
+                if len(cand) != 1:
+                    skipped_ambig += 1
+                    continue
+                w = cand[0]
+            plan.append((w, exs))
+    # Что добавить: перевода нет ни в примерах, ни в тексте статьи, и крымскотатарской фразы тоже нет
+    add = defaultdict(list)
+    for w, exs in plan:
+        have = conn.execute("SELECT crimean_tatar, russian FROM examples WHERE word_id=?", (w["id"],)).fetchall()
+        have_ru = {norm(r) for _k, r in have}
+        have_kt = {norm(k_) for k_, _r in have}
+        body = f" {norm(w['russian'])} "
+        for kt_raw, rus in exs:
+            kt = expand_kt(w["crimean_tatar"], kt_raw).strip()
+            ru = "; ".join(r.strip() for r in rus)
+            ru_n, kt_n = norm(rus[0]), norm(kt)
+            if len(ru_n) < 2 or not kt_n or "~" in kt or not lang_ok(kt, ru):
+                continue
+            if (ru_n in have_ru or any(h.startswith(ru_n) or ru_n.startswith(h) for h in have_ru if h)
+                    or kt_n in have_kt or f" {ru_n} " in body or f" {kt_n} " in body
+                    or any(norm(e_[1]) == kt_n for e_ in add[w["id"]])):
+                continue
+            add[w["id"]].append((w, kt, ru))
+    total = sum(len(v) for v in add.values())
+    print(f"Из КРУ от Эрнеста: добавить примеров {total} в {len(add)} статей; неоднозначных омонимов пропущено {skipped_ambig}")
+    for wid, items in list(add.items())[:15]:
+        print(f"\n== {items[0][0]['crimean_tatar']}")
+        for _w, kt, ru in items[:4]:
+            print(f"   + {kt}  —  {ru}")
+    if "--dry" in sys.argv or not add:
+        return
+    cur = conn.execute("INSERT INTO import_log (filename, file_type, status, direction) VALUES (?,?,?,?)",
+                       ("Примеры из КРУ от Эрнеста — недостающие", "edit", "running", "ct_ru"))
+    import_id = cur.lastrowid
+    for wid, items in add.items():
+        w = items[0][0]
+        prev = conn.execute("SELECT crimean_tatar, russian, sort_order FROM examples WHERE word_id=? ORDER BY sort_order, id",
+                            (wid,)).fetchall()
+        conn.execute("""INSERT INTO import_snapshots (import_id, word_id, action, prev_crimean_tatar, prev_russian,
+                        prev_part_of_speech, prev_definition_ct, prev_definition_ru, prev_transcription, prev_tags,
+                        prev_is_verified, prev_entry_lang, prev_examples) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                     (import_id, wid, "updated", w["crimean_tatar"], w["russian"], w["part_of_speech"],
+                      w["definition_ct"], w["definition_ru"], w["transcription"], w["tags"], w["is_verified"],
+                      w["entry_lang"], json.dumps([[e[0], e[1]] for e in prev], ensure_ascii=False)))
+        start = (max(e[2] for e in prev) + 1) if prev else 0
+        for i, (_w, kt, ru) in enumerate(items):
+            conn.execute("INSERT INTO examples (word_id, crimean_tatar, russian, sort_order) VALUES (?,?,?,?)",
+                         (wid, kt, ru, start + i))
+        conn.execute("UPDATE words SET import_id=? WHERE id=?", (import_id, wid))
+    conn.execute("UPDATE import_log SET status='success', words_updated=?, imported_at=? WHERE id=?",
+                 (len(add), datetime.now().strftime("%Y-%m-%d %H:%M:%S"), import_id))
+    conn.commit()
+    print(f"\nГотово: запись журнала #{import_id}")
+
+
 if __name__ == "__main__":
     if "--fix" in sys.argv:
         fix_run()
+    elif "--add" in sys.argv:
+        add_run()
     else:
         run(False)

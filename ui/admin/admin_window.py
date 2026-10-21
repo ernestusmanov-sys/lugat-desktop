@@ -164,6 +164,12 @@ class AdminWindow(QMainWindow):
         self.tabs.addTab(self.collocations_tab, "  ⊞  Словосочетания  ")
         self.tabs.addTab(self.qirim_sync_tab, "  ⇄  Сверка с Qırım Tilim  ")
 
+        # Проверка всей базы: дубли и нелогичные элементы (database/audit.py)
+        from ui.admin.audit_tab import AuditTab
+        self.audit_tab = AuditTab(self.db)
+        self.audit_tab.words_changed.connect(self.words_changed.emit)
+        self.tabs.addTab(self.audit_tab, "  ✔  Проверка базы  ")
+
         # Уведомления (только для admin)
         from ui.admin.notifications_tab import NotificationsTab
         self.notifications_tab = NotificationsTab(admin_token=self._token)

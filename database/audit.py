@@ -23,16 +23,14 @@ KINDS = {
     "dup_extra":     ("Дубли", "Дубли во фразеологии, сочетаниях, терминах", "Одинаковые строки в таблице"),
     # Заглавие
     "head_script":   ("Заглавие", "Латиница в кириллическом слове", "Латинская буква среди кириллицы («cават», «хайырI»)"),
-    "head_lang":     ("Заглавие", "Заглавие не на языке своей части",
-                      "В части КТ→РУ заглавие похоже на русское слово (или наоборот) — статья не в той части?"),
     "head_space":    ("Заглавие", "Лишние пробелы или знаки в заглавии", "Пробел в начале/конце, двойной пробел, точка или «;» в конце"),
     "homonym_gap":   ("Заглавие", "Номер омонима без пары", "Есть «слово1», но нет «слово2» (или есть «слово2» без «слово1»)"),
     "homonym_mixed": ("Заглавие", "Омонимы с номером и без", "Есть «слово1» и просто «слово» — непонятно, какой это омоним"),
     # Текст статьи
     "empty_body":    ("Текст статьи", "Пустой или слишком короткий перевод", "Перевода нет или он из одного знака"),
-    "body_is_head":  ("Текст статьи", "Перевод совпадает с заглавием", "Текст статьи — то же слово, что и заглавие"),
-    "body_lang":     ("Текст статьи", "Перевод не на том языке", "В части КТ→РУ перевод похож на крымскотатарский (или наоборот)"),
-    "ukrainian":     ("Текст статьи", "Украинский текст", "Украинские буквы (і, ї, є, ґ) — украинский из словаря убран"),
+    "body_lang":     ("Текст статьи", "Перевод не на том языке",
+                      "Первый перевод в части КТ→РУ — крымскотатарский (или наоборот); заимствования не считаются"),
+    "ukrainian":     ("Текст статьи", "Украинский текст", "Украинские буквы (і, ї, є, ґ) в тексте или примерах — украинский из словаря убран"),
     "tilde":         ("Текст статьи", "Осталась тильда «~»", "Тильда не заменена заглавным словом"),
     "brackets":      ("Текст статьи", "Непарные скобки или кавычки", "Открытых и закрытых скобок (кавычек) не поровну"),
     "punct":         ("Текст статьи", "Пустые куски и лишние знаки", "«; ;», «;» в начале или конце, «<>» без продолжения"),
@@ -62,15 +60,23 @@ def _norm(t: str) -> str:
 
 def head_key(h: str) -> str:
     """Заглавие без грамматики в скобках, номера омонима и регистра: «бала1 (-сы)» → «бала»."""
-    h = (h or "").replace("́", "").lower().strip()
+    h = (h or "").replace("́", "").strip()
+    cap = "^" if h[:1].isupper() else ""                 # «Адам» (имя) и «адам» — разные слова
+    h = h.lower()
     h = re.sub(r"\s*\(.*$", "", h)
     h = re.sub(r"\s*(\d+|i{1,3}|iv)$", "", h)
-    return h.split(",")[0].replace("/", "").strip()
+    h = h.split(",")[0].replace("/", "").strip()
+    return cap + h if h else ""
+
+
+ROMAN = {"I": "1", "II": "2", "III": "3", "IV": "4", "V": "5"}
 
 
 def homonym_no(h: str) -> str:
-    m = re.match(r"^[^(,]*?(\d+)\s*(?:\(|,|$)", (h or "").strip())
-    return m.group(1) if m else ""
+    """Номер омонима: «бала1», «жать I» → «1»."""
+    h = (h or "").strip()
+    m = re.match(r"^[^(,]*?(\d+)\s*(?:\(|,|$)", h) or re.match(r"^[^(,]*?\s(I{1,3}|IV|V)\s*(?:\(|,|$)", h)
+    return ROMAN.get(m.group(1), m.group(1)) if m else ""
 
 
 def run(db_path) -> List[Dict]:
@@ -159,22 +165,17 @@ def run(db_path) -> List[Dict]:
             add("head_script", "words", w["id"], head, part)
         if head != head.strip() or "  " in head or re.search(r"[.;:]\s*$", head.strip()):
             add("head_space", "words", w["id"], head, f"{part}: «{head}»")
-        if lm and len(hk) > 3 and " " not in hk:
-            sc = lang_avg(hk)
-            if (side == "ct" and sc < -3) or (side == "ru" and sc > 3):
-                add("head_lang", "words", w["id"], head, f"{part}: похоже на {'русское' if side == 'ct' else 'крымскотатарское'} слово")
-
         b = body.strip()
         if len(_norm(b)) < 2:
             add("empty_body", "words", w["id"], head, f"{part}: «{b}»")
             continue
-        if _norm(b) == _norm(head):
-            add("body_is_head", "words", w["id"], head, f"{part}: «{b[:80]}»")
         if lm:
             main = b.split("<>")[0]
             first = re.sub(r"^\s*(\d+\.\s*)?", "", main.split(";")[0])
-            sc = lang_avg(first)
-            if len(W.findall(first)) >= 1 and ((side == "ct" and sc > 3) or (side == "ru" and sc < -3)):
+            fw = [x for x in W.findall(re.sub(r"\([^()]*\)", " ", first)) if len(x) > 2 and x.lower() not in _norm(head)]
+            sc = lang_avg(" ".join(fw))
+            if (len(fw) >= 2 and not re.search(r"(см|ср)\.|то же|\sот\s|\(ед\.", first)
+                    and ((side == "ct" and sc > 4) or (side == "ru" and sc < -4))):
                 add("body_lang", "words", w["id"], head, f"{part}: «{first.strip()[:80]}»")
         if UK.search(b):
             add("ukrainian", "words", w["id"], head, f"{part}: «{UK.search(b).group(0)}» в тексте")
@@ -189,24 +190,29 @@ def run(db_path) -> List[Dict]:
         nums = [int(n) for n in SENSE.findall(b.split("<>")[0])]
         if nums and (nums == [1] or any(y != x + 1 for x, y in zip(nums, nums[1:]) if y > x) or nums[0] != 1):
             add("sense_order", "words", w["id"], head, f"{part}: значения {nums[:8]}")
+        missing, selfr = [], None
         for m in REF.finditer(b):
             t = head_key(m.group(1))
             if t == hk:
-                add("self_ref", "words", w["id"], head, f"{part}: «{m.group(0).strip()}»")
-            elif t and t not in all_keys and len(t) > 2:
-                add("bad_ref", "words", w["id"], head, f"{part}: «{m.group(0).strip()}» — нет статьи «{t}»")
+                selfr = m.group(0).strip()
+            elif t and t not in all_keys and "^" + t not in all_keys and len(t) > 2 and m.group(1) not in missing:
+                missing.append(m.group(1))
+        if selfr:
+            add("self_ref", "words", w["id"], head, f"{part}: «{selfr}»")
+        if missing:
+            add("bad_ref", "words", w["id"], head, f"{part}: нет статей {', '.join('«' + x + '»' for x in missing[:6])}")
         if "<>" in b and lm:
             tail = b.split("<>", 1)[1]
             for seg in tail.split(";"):
                 ws_ = W.findall(seg)
-                if 1 <= len(ws_) <= 2 and ((side == "ct" and lang_avg(seg) < -2) or (side == "ru" and lang_avg(seg) > 2)):
+                if 1 <= len(ws_) <= 2 and not re.match(r"\s*[а-д]\)", seg) and ((side == "ct" and lang_avg(seg) < -2) or (side == "ru" and lang_avg(seg) > 2)):
                     add("after_phras", "words", w["id"], head, f"{part}: «{seg.strip()}» после «<>»")
                     break
         # повтор перевода в тексте (до «<>»)
         segs = [_norm(s) for s in b.split("<>")[0].split(";")]
         seen, rep = set(), None
         for s in segs:
-            if s and len(s) > 2 and s in seen:
+            if s and len(s) > 2 and s in seen and not re.match(r"(см|ср) ", s):
                 rep = s
                 break
             seen.add(s)
@@ -218,6 +224,8 @@ def run(db_path) -> List[Dict]:
         seen_ex = set()
         for e in ex_by_word.get(w["id"], []):
             kt, ru = (e["crimean_tatar"] or "").strip(), (e["russian"] or "").strip()
+            if UK.search(ru) or UK.search(kt):
+                add("ukrainian", "examples", e["id"], head, f"{part}, пример: «{kt} — {ru}»"[:160])
             pair = (_norm(kt), _norm(ru))
             if not pair[0] or not pair[1]:
                 add("ex_empty", "examples", e["id"], head, f"{part}: «{kt}» — «{ru}»")
@@ -236,9 +244,10 @@ def run(db_path) -> List[Dict]:
     # ── Фразеология, сочетания, термины: одинаковые строки ────────────────────
     for table, name in (("phraseology", "Фразеология"), ("collocations", "Сочетания"), ("terms", "Термины")):
         groups = defaultdict(list)
-        for r in conn.execute(f"SELECT id, crimean_tatar, russian FROM {table}"):
-            groups[(_norm(r["crimean_tatar"]), _norm(r["russian"]))].append(r)
-        for (kt, _ru), rows in groups.items():
+        lang_col = "coalesce(entry_lang,'ct')" if table != "terms" else "'ct'"
+        for r in conn.execute(f"SELECT id, crimean_tatar, russian, {lang_col} AS lang FROM {table}"):
+            groups[(r["lang"], _norm(r["crimean_tatar"]), _norm(r["russian"]))].append(r)
+        for (_lang, kt, _ru), rows in groups.items():
             if kt and len(rows) > 1:
                 for r in rows[1:]:
                     add("dup_extra", table, r["id"], r["crimean_tatar"],

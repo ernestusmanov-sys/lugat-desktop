@@ -36,7 +36,7 @@ KINDS = {
     "punct":         ("Текст статьи", "Пустые куски и лишние знаки", "«; ;», «;» в начале или конце, «<>» без продолжения"),
     "sense_order":   ("Текст статьи", "Нумерация значений сбита", "Значения идут не по порядку (1, 3 …) или есть только «1.»"),
     "self_ref":      ("Текст статьи", "Отсылка на саму себя", "«см. X», где X — заглавие этой же статьи"),
-    "bad_ref":       ("Текст статьи", "Отсылка на несуществующее слово", "«см. X» / «ср. X», но статьи X в словаре нет"),
+    "bad_ref":       ("Текст статьи", "Отсылка на несуществующее слово", "«см. X» / «ср. X», но X нет ни в заглавиях, ни во фразеологии и примерах, ни внутри статей"),
     "after_phras":   ("Текст статьи", "Переводы после фразеологии",
                       "После «<>» (фразеология) стоят одиночные переводы — их место перед «<>»"),
     # Примеры
@@ -49,7 +49,7 @@ W = re.compile(r"[А-Яа-яЁёІіЇїЄєҐґA-Za-z]+")
 CYR = "А-Яа-яЁё"
 MIXED = re.compile(rf"[A-Za-z]+[{CYR}]|[{CYR}]+[A-Za-z]")
 UK = re.compile(r"[іїєґІЇЄҐ]")
-REF = re.compile(r"(?:^|[\s(;,])(?:см\.|ср\.)\s+([А-Яа-яЁё][А-Яа-яЁё\-]+\d?)")
+REF = re.compile(r"(?:^|[\s(;,])(?:см\.|ср\.)\s+([А-Яа-яЁё][^;()\d.,<>:]*)")   # слово или словосочетание
 SENSE = re.compile(r"(?:^|[\s;])(\d{1,2})\.\s")
 
 
@@ -154,6 +154,22 @@ def run(db_path) -> List[Dict]:
     for e in conn.execute("SELECT id, word_id, crimean_tatar, russian FROM examples"):
         ex_by_word[e["word_id"]].append(e)
 
+    # Отсылка может вести на словосочетание: заглавие, фразеологию, пример или фразу внутри статьи
+    ref_known = {_norm(k.lstrip("^")) for k in all_keys}
+    for t in ("phraseology", "collocations", "terms"):
+        for r in conn.execute(f"SELECT crimean_tatar, russian FROM {t}"):
+            ref_known.update((_norm(r[0]), _norm(r[1])))
+    for es in ex_by_word.values():
+        for e in es:
+            ref_known.update((_norm(e["crimean_tatar"]), _norm(e["russian"])))
+    all_text = " | " + " | ".join(_norm(w["crimean_tatar"]) + " | " + _norm(w["russian"]) for w in words) + " | "
+
+    def ref_exists(target: str) -> bool:
+        t = re.sub(r"\s+(см|ср)$", "", _norm(target))
+        if t in ref_known or head_key(t) in all_keys:
+            return True
+        return " " in t and f" {t} " in all_text
+
     for w in words:
         side = "ru" if w["lang"] == "ru" else "ct"
         head = w["russian"] if side == "ru" else w["crimean_tatar"]
@@ -195,8 +211,8 @@ def run(db_path) -> List[Dict]:
             t = head_key(m.group(1))
             if t == hk:
                 selfr = m.group(0).strip()
-            elif t and t not in all_keys and "^" + t not in all_keys and len(t) > 2 and m.group(1) not in missing:
-                missing.append(m.group(1))
+            elif t and t not in all_keys and "^" + t not in all_keys and len(t) > 2 and m.group(1).strip() not in missing                     and not ref_exists(m.group(1)):
+                missing.append(m.group(1).strip())
         if selfr:
             add("self_ref", "words", w["id"], head, f"{part}: «{selfr}»")
         if missing:
